@@ -1,10 +1,27 @@
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import helmet from 'helmet';
+import helmetImport from 'helmet';
 import { createAuthRouter } from './routes/authRoutes.js';
 import type { MailerService } from './services/mailer.js';
 import type { OtpStore } from './services/otpStore.js';
 import type { SupabaseAuthGateway } from './services/supabaseAdmin.js';
+
+type CallableHelmet<T> = T extends (...args: infer A) => infer R
+  ? (...args: A) => R
+  : T extends { default: infer D }
+  ? D
+  : never;
+
+type HelmetFactory = CallableHelmet<typeof helmetImport>;
+
+// Helmet 8.3's package.json omits a "types" condition inside "exports" and sets top-level
+// "types": "./index.d.cts". Under NodeNext, environments that resolve the CJS declaration from
+// ESM type `helmetImport` as a namespace object whose callable factory is on `.default`.
+function resolveHelmetFactory(mod: HelmetFactory | { default: HelmetFactory }): HelmetFactory {
+  return typeof mod === 'function' ? mod : mod.default;
+}
+
+const helmet = resolveHelmetFactory(helmetImport);
 
 export interface AppDeps {
   corsOrigin: string;
