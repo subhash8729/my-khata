@@ -1,5 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 import type { User } from '@supabase/supabase-js';
 import type { MailerService } from '../services/mailer.js';
