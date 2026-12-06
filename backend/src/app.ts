@@ -37,10 +37,7 @@ export function createApp(deps: AppDeps): express.Express {
   app.use(helmet());
   app.use(
     cors({
-      origin: deps.corsOrigin
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
+      origin: "https://my-khata-pi.vercel.app",
       methods: ['GET', 'POST'],
       allowedHeaders: ['Content-Type', 'Authorization'],
     })
