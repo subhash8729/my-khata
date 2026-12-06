@@ -11,12 +11,20 @@ const otpStore = createSupabaseOtpStore(supabaseAdmin, env.otpSecret);
 const mailer = createNodemailerService(env);
 
 const app = createApp({
-  corsOrigin: env.corsOrigin,
-  authGateway,
-  otpStore,
-  mailer,
+    corsOrigin: env.corsOrigin,
+    authGateway,
+    otpStore,
+    mailer,
 });
 
-app.listen(env.port, () => {
-  console.log(`My Khata auth server listening on http://localhost:${env.port}`);
-});
+// Export for Vercel
+export default app;
+
+// Start server only for local development
+if (process.env.VERCEL !== '1') {
+    app.listen(env.port, () => {
+        console.log(
+            `My Khata auth server listening on http://localhost:${env.port}`
+        );
+    });
+}
