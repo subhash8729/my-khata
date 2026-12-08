@@ -12,6 +12,12 @@ import {
   adoptAnonymousDataToUser,
   loadWorkspaceRawSnapshot,
 } from '../db/khataDb';
+import {
+  clearAllProfileCache,
+  fetchUserProfile,
+  invalidateUserProfile,
+  type ProfileStatus,
+} from '../lib/profileCache';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import {
   fetchAndMergeCloudData,
@@ -26,6 +32,17 @@ import type {
 } from '../types/ledger';
 
 const CACHED_ACCOUNT_KEY = 'my_khata_cached_account_v1';
+
+function areAccountsEqual(a: AuthAccount | null, b: AuthAccount | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.email === b.email &&
+    a.accountName === b.accountName &&
+    a.emailVerified === b.emailVerified
+  );
+}
 
 function loadCachedAccount(): AuthAccount | null {
   try {
@@ -65,6 +82,8 @@ interface AuthSyncContextValue {
   supabaseConfigured: boolean;
   authReady: boolean;
   account: AuthAccount | null;
+  profileStatus: ProfileStatus | 'idle';
+  profileError: string | null;
   activeWorkspaceId: string;
   isOnline: boolean;
   syncState: GlobalSyncState;
@@ -77,6 +96,7 @@ interface AuthSyncContextValue {
   dataRevision: number;
   bumpDataRevision: () => void;
   refreshSyncStats: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<AuthAccount>;
   logoutLocal: () => Promise<void>;
   getAccessToken: () => Promise<string | null>;
@@ -96,6 +116,8 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [account, setAccount] = useState<AuthAccount | null>(() =>
     supabaseConfigured ? loadCachedAccount() : null
   );
+  const [profileStatus, setProfileStatus] = useState<ProfileStatus | 'idle'>('idle');
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(!supabaseConfigured);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -115,7 +137,25 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const lastAutoFetchAtRef = useRef(0);
   const startupFetchedForUserRef = useRef<string | null>(null);
 
-  const activeWorkspaceId = account?.id ?? ANONYMOUS_WORKSPACE;
+  const accountId = account?.id ?? null;
+  const activeWorkspaceId = accountId ?? ANONYMOUS_WORKSPACE;
+
+  const accountIdRef = useRef<string | null>(accountId);
+  useEffect(() => {
+    accountIdRef.current = accountId;
+  }, [accountId]);
+
+  const updateAccount = useCallback((next: AuthAccount | null) => {
+    const prevId = accountIdRef.current;
+    if (prevId && prevId !== next?.id) {
+      invalidateUserProfile(prevId);
+    }
+    if (!next) {
+      clearAllProfileCache();
+    }
+    setAccount((prev) => (areAccountsEqual(prev, next) ? prev : next));
+    saveCachedAccount(next);
+  }, []);
 
   const bumpDataRevision = useCallback(() => {
     setDataRevision((v) => v + 1);
@@ -138,13 +178,13 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setSyncState('offline');
       } else if (!syncInFlightRef.current) {
         if (raw.syncMeta.lastError) setSyncState('error');
-        else if (account && pending === 0 && raw.syncMeta.lastSyncedAt) setSyncState('synced');
+        else if (accountId && pending === 0 && raw.syncMeta.lastSyncedAt) setSyncState('synced');
         else setSyncState('idle');
       }
     } catch {
       // ignore read stats error
     }
-  }, [activeWorkspaceId, isOnline, account]);
+  }, [activeWorkspaceId, isOnline, accountId]);
 
   useEffect(() => {
     void refreshSyncStats();
@@ -200,22 +240,22 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [bumpDataRevision, refreshSyncStats]
   );
 
-  // Restore Supabase session on startup & listen for auth changes
+  // Ref keeps the startup/auth listener effect decoupled from callback identity changes
+  const runBackgroundFetchRef = useRef(runBackgroundFetch);
   useEffect(() => {
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthReady(true);
-      return;
-    }
+    runBackgroundFetchRef.current = runBackgroundFetch;
+  }, [runBackgroundFetch]);
 
-    let mounted = true;
-
-    const hydrateProfileAndAccount = async (user: {
-      id: string;
-      email?: string;
-      email_confirmed_at?: string | null;
-      user_metadata?: Record<string, unknown>;
-    }): Promise<AuthAccount | null> => {
+  const hydrateProfileAndAccount = useCallback(
+    async (
+      user: {
+        id: string;
+        email?: string;
+        email_confirmed_at?: string | null;
+        user_metadata?: Record<string, unknown>;
+      },
+      options: { forceRefresh?: boolean } = {}
+    ): Promise<AuthAccount | null> => {
       if (!user.email || !user.email_confirmed_at) return null;
 
       let accountName =
@@ -224,18 +264,15 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ? user.user_metadata.account_name.trim()
           : user.email.split('@')[0];
 
-      if (navigator.onLine) {
-        try {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('account_name')
-            .eq('id', user.id)
-            .maybeSingle();
-          if (profile?.account_name) {
-            accountName = profile.account_name;
-          }
-        } catch {
-          // ignore offline profile lookup failure
+      const supabase = getSupabaseClient();
+      if (supabase && navigator.onLine) {
+        const profile = await fetchUserProfile(supabase, user.id, {
+          forceRefresh: options.forceRefresh,
+        });
+        setProfileStatus(profile.status);
+        setProfileError(profile.error ?? null);
+        if (profile.accountName) {
+          accountName = profile.accountName;
         }
       }
 
@@ -245,7 +282,19 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         accountName,
         emailVerified: true,
       };
-    };
+    },
+    []
+  );
+
+  // Restore Supabase session once on startup & subscribe to auth changes
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+
+    let mounted = true;
 
     const initSession = async () => {
       try {
@@ -255,19 +304,19 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (sessionUser) {
           const acc = await hydrateProfileAndAccount(sessionUser);
           if (!mounted) return;
-          setAccount(acc);
-          saveCachedAccount(acc);
+          updateAccount(acc);
 
           if (acc && startupFetchedForUserRef.current !== acc.id) {
             startupFetchedForUserRef.current = acc.id;
             void adoptAnonymousDataToUser(acc.id).then(() => {
               bumpDataRevision();
-              void runBackgroundFetch(acc.id, true);
+              void runBackgroundFetchRef.current(acc.id, true);
             });
           }
         } else {
-          setAccount(null);
-          saveCachedAccount(null);
+          setProfileStatus('idle');
+          setProfileError(null);
+          updateAccount(null);
         }
       } catch {
         // Keep cached account if offline and getSession threw
@@ -281,20 +330,32 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       if (event === 'SIGNED_OUT' || !session?.user) {
-        setAccount(null);
-        saveCachedAccount(null);
         startupFetchedForUserRef.current = null;
+        setProfileStatus('idle');
+        setProfileError(null);
+        updateAccount(null);
         setConflicts([]);
         bumpDataRevision();
         return;
       }
 
-      if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-        void hydrateProfileAndAccount(session.user).then((acc) => {
+      if (event === 'USER_UPDATED') {
+        invalidateUserProfile(session.user.id);
+        void hydrateProfileAndAccount(session.user, { forceRefresh: true }).then((acc) => {
           if (!mounted || !acc) return;
-          setAccount(acc);
-          saveCachedAccount(acc);
+          updateAccount(acc);
         });
+        return;
+      }
+
+      // TOKEN_REFRESHED and duplicate SIGNED_IN events reuse the profile cache without refetching
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        if (accountIdRef.current !== session.user.id) {
+          void hydrateProfileAndAccount(session.user, { forceRefresh: false }).then((acc) => {
+            if (!mounted || !acc) return;
+            updateAccount(acc);
+          });
+        }
       }
     });
 
@@ -302,18 +363,18 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       mounted = false;
       sub.subscription.unsubscribe();
     };
-  }, [bumpDataRevision, runBackgroundFetch]);
+  }, [bumpDataRevision, hydrateProfileAndAccount, updateAccount]);
 
   // Automatically fetch when connectivity returns or PWA returns to foreground
   useEffect(() => {
-    if (!account) return;
+    if (!accountId) return;
 
     const onOnline = () => {
-      void runBackgroundFetch(account.id, false);
+      void runBackgroundFetch(accountId, false);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
-        void runBackgroundFetch(account.id, false);
+        void runBackgroundFetch(accountId, false);
       }
     };
 
@@ -323,7 +384,22 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [account, runBackgroundFetch]);
+  }, [accountId, runBackgroundFetch]);
+
+  const refreshProfile = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase || !accountIdRef.current || !navigator.onLine) return;
+
+    const { data } = await supabase.auth.getUser();
+    const user = data.user;
+    if (!user) return;
+
+    invalidateUserProfile(user.id);
+    const acc = await hydrateProfileAndAccount(user, { forceRefresh: true });
+    if (acc) {
+      updateAccount(acc);
+    }
+  }, [hydrateProfileAndAccount, updateAccount]);
 
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<AuthAccount> => {
@@ -350,41 +426,38 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         throw new Error('Please verify your email address with the 6-digit OTP before logging in.');
       }
 
+      // Clear any previous user's cached profile before loading the signed-in user's profile
+      clearAllProfileCache();
+
       // Preserve any pre-login anonymous local data into this user's workspace
       await adoptAnonymousDataToUser(data.user.id);
 
-      let accountName =
+      const profile = await fetchUserProfile(supabase, data.user.id, { forceRefresh: true });
+      setProfileStatus(profile.status);
+      setProfileError(profile.error ?? null);
+
+      const fallbackName =
         typeof data.user.user_metadata?.account_name === 'string' &&
         data.user.user_metadata.account_name.trim()
           ? data.user.user_metadata.account_name.trim()
           : normalized.split('@')[0];
 
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('account_name')
-        .eq('id', data.user.id)
-        .maybeSingle();
-      if (profile?.account_name) {
-        accountName = profile.account_name;
-      }
-
       const acc: AuthAccount = {
         id: data.user.id,
         email: data.user.email ?? normalized,
-        accountName,
+        accountName: profile.accountName ?? fallbackName,
         emailVerified: true,
       };
 
       startupFetchedForUserRef.current = acc.id;
-      setAccount(acc);
-      saveCachedAccount(acc);
+      updateAccount(acc);
       bumpDataRevision();
 
       // Immediately fetch cloud data and merge safely
       await runBackgroundFetch(acc.id, true);
       return acc;
     },
-    [bumpDataRevision, runBackgroundFetch]
+    [bumpDataRevision, runBackgroundFetch, updateAccount]
   );
 
   const logoutLocal = useCallback(async () => {
@@ -395,12 +468,13 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // Allow local sign-out even offline
     }
     startupFetchedForUserRef.current = null;
-    setAccount(null);
-    saveCachedAccount(null);
+    setProfileStatus('idle');
+    setProfileError(null);
+    updateAccount(null);
     setConflicts([]);
     setSyncProgress(null);
     bumpDataRevision();
-  }, [bumpDataRevision]);
+  }, [bumpDataRevision, updateAccount]);
 
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     const supabase = getSupabaseClient();
@@ -411,7 +485,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const syncDataManual = useCallback(async () => {
     const supabase = getSupabaseClient();
-    if (!supabase || !account) {
+    if (!supabase || !accountId) {
       throw new Error('Please log in to sync data.');
     }
     if (!navigator.onLine) {
@@ -439,7 +513,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await syncWorkspaceToCloud({
         supabase,
-        userId: account.id,
+        userId: accountId,
         onProgress: (p) => setSyncProgress(p),
       });
       setConflicts(res.conflicts);
@@ -459,11 +533,11 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       syncInFlightRef.current = false;
       void refreshSyncStats();
     }
-  }, [account, bumpDataRevision, refreshSyncStats]);
+  }, [accountId, bumpDataRevision, refreshSyncStats]);
 
   const fetchDataManual = useCallback(async () => {
     const supabase = getSupabaseClient();
-    if (!supabase || !account) {
+    if (!supabase || !accountId) {
       throw new Error('Please log in to fetch cloud data.');
     }
     if (!navigator.onLine) {
@@ -491,7 +565,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await fetchAndMergeCloudData({
         supabase,
-        userId: account.id,
+        userId: accountId,
         onProgress: (p) => setSyncProgress(p),
       });
       setConflicts(res.conflicts);
@@ -511,7 +585,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       syncInFlightRef.current = false;
       void refreshSyncStats();
     }
-  }, [account, bumpDataRevision, refreshSyncStats]);
+  }, [accountId, bumpDataRevision, refreshSyncStats]);
 
   const dismissSyncProgress = useCallback(() => {
     setSyncProgress(null);
@@ -519,13 +593,13 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const resolveConflict = useCallback(
     async (conflict: SyncConflictItem, resolution: 'keep_local' | 'use_cloud') => {
-      if (!account) return;
-      await resolveConflictRecord({ userId: account.id, conflict, resolution });
+      if (!accountId) return;
+      await resolveConflictRecord({ userId: accountId, conflict, resolution });
       setConflicts((prev) => prev.filter((c) => c.id !== conflict.id));
       bumpDataRevision();
       await refreshSyncStats();
     },
-    [account, bumpDataRevision, refreshSyncStats]
+    [accountId, bumpDataRevision, refreshSyncStats]
   );
 
   const value = useMemo<AuthSyncContextValue>(
@@ -533,6 +607,8 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       supabaseConfigured,
       authReady,
       account,
+      profileStatus,
+      profileError,
       activeWorkspaceId,
       isOnline,
       syncState,
@@ -545,6 +621,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       dataRevision,
       bumpDataRevision,
       refreshSyncStats,
+      refreshProfile,
       loginWithEmail,
       logoutLocal,
       getAccessToken,
@@ -557,6 +634,8 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       supabaseConfigured,
       authReady,
       account,
+      profileStatus,
+      profileError,
       activeWorkspaceId,
       isOnline,
       syncState,
@@ -569,6 +648,7 @@ export const AuthSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       dataRevision,
       bumpDataRevision,
       refreshSyncStats,
+      refreshProfile,
       loginWithEmail,
       logoutLocal,
       getAccessToken,

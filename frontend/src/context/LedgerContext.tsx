@@ -69,9 +69,10 @@ export const LedgerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const authSync = useOptionalAuthSync();
   const activeWorkspaceId = authSync?.activeWorkspaceId ?? ANONYMOUS_WORKSPACE;
   const dataRevision = authSync?.dataRevision ?? 0;
+  const authRefreshSyncStats = authSync?.refreshSyncStats;
   const refreshSyncStats = useCallback(async () => {
-    await authSync?.refreshSyncStats();
-  }, [authSync]);
+    await authRefreshSyncStats?.();
+  }, [authRefreshSyncStats]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
