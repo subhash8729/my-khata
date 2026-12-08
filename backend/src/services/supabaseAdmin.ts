@@ -26,7 +26,7 @@ export interface SupabaseAuthGateway {
 
 export function createSupabaseAdminClient(env: BackendEnv): SupabaseClient {
   if (!env.supabaseUrl || !env.supabaseSecretKey) {
-    throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY must be configured in backend .env');
+    throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY must be configured.');
   }
 
   return createClient(env.supabaseUrl, env.supabaseSecretKey, {

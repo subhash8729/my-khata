@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import type { User } from '@supabase/supabase-js';
-import { createApp } from '../app.js';
+import { createApp } from '../createApp.js';
 import type { MailerService, OtpPurpose } from '../services/mailer.js';
 import {
   generateOpaqueToken,
