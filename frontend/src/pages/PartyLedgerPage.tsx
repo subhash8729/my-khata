@@ -298,7 +298,7 @@ export const PartyLedgerPage: React.FC<PartyLedgerPageProps> = ({
               className="h-11 rounded-xl bg-[#087b45] text-white text-sm font-semibold shadow-xs hover:bg-[#066337] transition flex items-center justify-center gap-1.5"
             >
               <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-              <span>Credit (Jama)</span>
+              <span>Credit</span>
             </motion.button>
             <motion.button
               type="button"
@@ -307,7 +307,7 @@ export const PartyLedgerPage: React.FC<PartyLedgerPageProps> = ({
               className="h-11 rounded-xl bg-[#d32f2f] text-white text-sm font-semibold shadow-xs hover:bg-red-700 transition flex items-center justify-center gap-1.5"
             >
               <ArrowDownLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Debit (Naam)</span>
+              <span>Debit</span>
             </motion.button>
           </div>
 

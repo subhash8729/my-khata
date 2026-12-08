@@ -171,7 +171,7 @@ export const EntryFormPage: React.FC<EntryFormPageProps> = ({
             ) : (
               <ArrowDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>{isCredit ? 'Credit (Jama)' : 'Debit (Naam)'}</span>
+            <span>{isCredit ? 'Credit' : 'Debit'}</span>
           </div>
         </div>
 
