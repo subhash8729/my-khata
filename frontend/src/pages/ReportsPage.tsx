@@ -79,31 +79,26 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onBack }) => {
     window.setTimeout(() => setPdfSuccess(false), 1400);
   };
 
+  const dailyPdfPayload = () => ({
+    businessName: settings.businessName,
+    date: settings.selectedDate,
+    currencyCode: settings.currencyCode,
+    rows: dailyReport.rows,
+    transactions: dailyReport.dailyTransactions,
+    totalCredit: dailyReport.totalCredit,
+    totalDebit: dailyReport.totalDebit,
+    netDayBalance: dailyReport.netDayBalance,
+  });
+
   const handleDownloadDailyPdf = () => {
-    const doc = createDailyReportPdf({
-      businessName: settings.businessName,
-      date: settings.selectedDate,
-      currencyCode: settings.currencyCode,
-      rows: dailyReport.rows,
-      totalCredit: dailyReport.totalCredit,
-      totalDebit: dailyReport.totalDebit,
-      netDayBalance: dailyReport.netDayBalance,
-    });
+    const doc = createDailyReportPdf(dailyPdfPayload());
     downloadPdfDocument(doc, `my-khata-daily-${settings.selectedDate}.pdf`);
     triggerPdfSuccess();
     showToast('Daily PDF downloaded');
   };
 
   const handlePrintDaily = () => {
-    const doc = createDailyReportPdf({
-      businessName: settings.businessName,
-      date: settings.selectedDate,
-      currencyCode: settings.currencyCode,
-      rows: dailyReport.rows,
-      totalCredit: dailyReport.totalCredit,
-      totalDebit: dailyReport.totalDebit,
-      netDayBalance: dailyReport.netDayBalance,
-    });
+    const doc = createDailyReportPdf(dailyPdfPayload());
     const opened = printPdfDocument(doc);
     if (!opened) {
       window.print();
@@ -111,15 +106,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onBack }) => {
   };
 
   const handleShareDaily = async () => {
-    const doc = createDailyReportPdf({
-      businessName: settings.businessName,
-      date: settings.selectedDate,
-      currencyCode: settings.currencyCode,
-      rows: dailyReport.rows,
-      totalCredit: dailyReport.totalCredit,
-      totalDebit: dailyReport.totalDebit,
-      netDayBalance: dailyReport.netDayBalance,
-    });
+    const doc = createDailyReportPdf(dailyPdfPayload());
 
     const summaryText = `${settings.businessName} — Daily Report (${formatDisplayDate(
       settings.selectedDate

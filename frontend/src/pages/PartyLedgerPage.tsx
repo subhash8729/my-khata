@@ -17,7 +17,11 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DateRangeDeleteModal } from '../components/DateRangeDeleteModal';
 import { useLedger } from '../context/LedgerContext';
 import type { LedgerTransaction, Party, TransactionType } from '../types/ledger';
-import { calculatePartySummary } from '../utils/accounting';
+import {
+  calculatePartyRunningBalances,
+  calculatePartySummary,
+  compareTransactionsNewestFirst,
+} from '../utils/accounting';
 import { formatMoney } from '../utils/currency';
 import { formatDateRange, formatDisplayDate, getMonthBounds, getYearBounds } from '../utils/date';
 
@@ -72,8 +76,21 @@ export const PartyLedgerPage: React.FC<PartyLedgerPageProps> = ({
   const [busyDelete, setBusyDelete] = useState(false);
 
   const partyTransactions = useMemo(
-    () => (activeParty ? transactions.filter((t) => t.partyId === activeParty.id) : []),
+    () =>
+      activeParty
+        ? transactions
+            .filter((t) => t.partyId === activeParty.id)
+            .sort(compareTransactionsNewestFirst)
+        : [],
     [activeParty, transactions]
+  );
+
+  const runningBalanceByTxId = useMemo(
+    () =>
+      activeParty
+        ? calculatePartyRunningBalances(activeParty, partyTransactions)
+        : new Map<string, number>(),
+    [activeParty, partyTransactions]
   );
 
   const partyDeletionHistory = useMemo(
@@ -463,6 +480,13 @@ export const PartyLedgerPage: React.FC<PartyLedgerPageProps> = ({
               <AnimatePresence initial={false}>
                 {filteredTransactions.map((tx) => {
                   const isCredit = tx.type === 'CREDIT';
+                  const runningBalance = runningBalanceByTxId.get(tx.id) ?? 0;
+                  const runningBalanceClass =
+                    runningBalance > 0
+                      ? 'text-[#087b45]'
+                      : runningBalance < 0
+                      ? 'text-[#d32f2f]'
+                      : 'text-[#607067]';
                   return (
                     <motion.li
                       key={tx.id}
@@ -471,48 +495,56 @@ export const PartyLedgerPage: React.FC<PartyLedgerPageProps> = ({
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, x: -20 }}
                       transition={{ duration: 0.18 }}
-                      className="rounded-2xl border border-[#e4eae6] bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex items-center justify-between gap-2"
+                      className="rounded-2xl border border-[#e4eae6] bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-[#607067]">
-                          {formatDisplayDate(tx.date)}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium text-[#607067]">
+                            {formatDisplayDate(tx.date)}
+                          </div>
+                          <div className="text-sm font-semibold text-[#16221c] truncate mt-0.5">
+                            {tx.note ? (
+                              tx.note
+                            ) : (
+                              <span className="text-[#8c9b92] font-normal">No note</span>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-sm font-semibold text-[#16221c] truncate mt-0.5">
-                          {tx.note ? (
-                            tx.note
-                          ) : (
-                            <span className="text-[#8c9b92] font-normal">No note</span>
-                          )}
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`text-sm font-bold tabular-nums mr-1 ${
+                              isCredit ? 'text-[#087b45]' : 'text-[#d32f2f]'
+                            }`}
+                          >
+                            {formatMoney(isCredit ? tx.amount : -tx.amount, settings.currencyCode, {
+                              signed: true,
+                            })}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() => onEditEntry(tx)}
+                            aria-label={`Edit entry ${tx.note || formatDisplayDate(tx.date)}`}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#607067] hover:bg-[#f1f5f2] hover:text-[#087b45] transition"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingTx(tx)}
+                            aria-label={`Delete entry ${tx.note || formatDisplayDate(tx.date)}`}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#607067] hover:bg-red-50 hover:text-[#d32f2f] transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`text-sm font-bold tabular-nums mr-1 ${
-                            isCredit ? 'text-[#087b45]' : 'text-[#d32f2f]'
-                          }`}
-                        >
-                          {formatMoney(isCredit ? tx.amount : -tx.amount, settings.currencyCode, {
-                            signed: true,
-                          })}
+                      <div className="mt-1.5 pt-1.5 border-t border-[#f2f5f3] flex justify-end">
+                        <span className={`text-[11px] font-semibold tabular-nums ${runningBalanceClass}`}>
+                          Bal. {formatMoney(runningBalance, settings.currencyCode)}
                         </span>
-
-                        <button
-                          type="button"
-                          onClick={() => onEditEntry(tx)}
-                          aria-label={`Edit entry ${tx.note || formatDisplayDate(tx.date)}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#607067] hover:bg-[#f1f5f2] hover:text-[#087b45] transition"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingTx(tx)}
-                          aria-label={`Delete entry ${tx.note || formatDisplayDate(tx.date)}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#607067] hover:bg-red-50 hover:text-[#d32f2f] transition"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
                       </div>
                     </motion.li>
                   );

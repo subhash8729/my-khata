@@ -145,3 +145,8 @@ export interface PeriodPartyRow {
   closingBalance: number;
   transactionCount: number;
 }
+
+export interface StatementTransaction extends LedgerTransaction {
+  partyName: string;
+  runningBalance: number;
+}

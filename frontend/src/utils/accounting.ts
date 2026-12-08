@@ -4,9 +4,84 @@ import type {
   Party,
   PartySummary,
   PeriodPartyRow,
+  StatementTransaction,
 } from '../types/ledger';
 import { roundMoney } from './currency';
 import { isDateInRange } from './date';
+
+/**
+ * Deterministic chronological ordering for ledger transactions:
+ * date ascending -> createdAt ascending -> id ascending.
+ */
+export function compareTransactionsChronologically(
+  a: LedgerTransaction,
+  b: LedgerTransaction
+): number {
+  if (a.date !== b.date) return a.date.localeCompare(b.date);
+  if (a.createdAt !== b.createdAt) return a.createdAt.localeCompare(b.createdAt);
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Exact reverse of chronological ordering for newest-first UI lists.
+ */
+export function compareTransactionsNewestFirst(
+  a: LedgerTransaction,
+  b: LedgerTransaction
+): number {
+  return compareTransactionsChronologically(b, a);
+}
+
+/**
+ * Compute running party balance immediately after each transaction for a single party,
+ * starting from `party.openingBalance` in strict chronological order.
+ */
+export function calculatePartyRunningBalances(
+  party: Party,
+  transactions: LedgerTransaction[]
+): Map<string, number> {
+  const ordered = transactions
+    .filter((tx) => tx.partyId === party.id)
+    .sort(compareTransactionsChronologically);
+
+  const balances = new Map<string, number>();
+  let running = roundMoney(party.openingBalance);
+
+  for (const tx of ordered) {
+    running =
+      tx.type === 'CREDIT'
+        ? roundMoney(running + tx.amount)
+        : roundMoney(running - tx.amount);
+    balances.set(tx.id, running);
+  }
+
+  return balances;
+}
+
+/**
+ * Compute independent chronological running balances across all parties.
+ */
+export function calculateAllPartyRunningBalances(
+  parties: Party[],
+  transactions: LedgerTransaction[]
+): Map<string, number> {
+  const byParty = new Map<string, LedgerTransaction[]>();
+  for (const tx of transactions) {
+    const list = byParty.get(tx.partyId);
+    if (list) list.push(tx);
+    else byParty.set(tx.partyId, [tx]);
+  }
+
+  const allBalances = new Map<string, number>();
+  for (const party of parties) {
+    const partyBalances = calculatePartyRunningBalances(party, byParty.get(party.id) ?? []);
+    for (const [txId, bal] of partyBalances) {
+      allBalances.set(txId, bal);
+    }
+  }
+
+  return allBalances;
+}
 
 /**
  * Compute summary and closing balance for a single party from its transaction records.
@@ -143,12 +218,15 @@ export function buildDailyReport(
   includeInactive = false
 ): {
   rows: DailyPartyRow[];
+  dailyTransactions: StatementTransaction[];
   totalCredit: number;
   totalDebit: number;
   netDayBalance: number;
   totalClosingBalance: number;
 } {
   const rows: DailyPartyRow[] = [];
+  const partyMap = new Map(parties.map((p) => [p.id, p]));
+  const runningBalances = calculateAllPartyRunningBalances(parties, transactions);
   let totalCredit = 0;
   let totalDebit = 0;
   let totalClosingBalance = 0;
@@ -189,8 +267,18 @@ export function buildDailyReport(
 
   rows.sort((a, b) => a.partyName.localeCompare(b.partyName));
 
+  const dailyTransactions: StatementTransaction[] = transactions
+    .filter((tx) => tx.date === date && partyMap.has(tx.partyId))
+    .sort(compareTransactionsChronologically)
+    .map((tx) => ({
+      ...tx,
+      partyName: partyMap.get(tx.partyId)!.name,
+      runningBalance: runningBalances.get(tx.id) ?? 0,
+    }));
+
   return {
     rows,
+    dailyTransactions,
     totalCredit,
     totalDebit,
     netDayBalance: roundMoney(totalCredit - totalDebit),
@@ -213,15 +301,15 @@ export function buildPeriodReport(
   toDate: string
 ): {
   rows: PeriodPartyRow[];
-  periodTransactions: Array<LedgerTransaction & { partyName: string }>;
+  periodTransactions: StatementTransaction[];
   totalOpeningBalance: number;
   totalCredit: number;
   totalDebit: number;
   totalClosingBalance: number;
 } {
-  const partyMap = new Map(parties.map((p) => [p.id, p]));
+  const runningBalances = calculateAllPartyRunningBalances(parties, transactions);
   const rows: PeriodPartyRow[] = [];
-  const periodTransactions: Array<LedgerTransaction & { partyName: string }> = [];
+  const periodTransactions: StatementTransaction[] = [];
 
   let totalOpeningBalance = 0;
   let totalCredit = 0;
@@ -247,6 +335,7 @@ export function buildPeriodReport(
         periodTransactions.push({
           ...tx,
           partyName: party.name,
+          runningBalance: runningBalances.get(tx.id) ?? 0,
         });
       }
     }
@@ -271,13 +360,7 @@ export function buildPeriodReport(
   }
 
   rows.sort((a, b) => a.partyName.localeCompare(b.partyName));
-  periodTransactions.sort((a, b) => {
-    if (a.date !== b.date) return b.date.localeCompare(a.date);
-    return b.createdAt.localeCompare(a.createdAt);
-  });
-
-  // Ensure partyMap referenced cleanly if needed
-  void partyMap;
+  periodTransactions.sort(compareTransactionsChronologically);
 
   return {
     rows,

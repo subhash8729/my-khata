@@ -3,8 +3,8 @@ import autoTable from 'jspdf-autotable';
 import type {
   CurrencyCode,
   DailyPartyRow,
-  LedgerTransaction,
   PeriodPartyRow,
+  StatementTransaction,
 } from '../types/ledger';
 import { formatMoney } from './currency';
 import { formatDateRange, formatDisplayDate } from './date';
@@ -21,6 +21,7 @@ export interface DailyPdfPayload {
   date: string;
   currencyCode: CurrencyCode;
   rows: DailyPartyRow[];
+  transactions: StatementTransaction[];
   totalCredit: number;
   totalDebit: number;
   netDayBalance: number;
@@ -33,7 +34,7 @@ export interface PeriodPdfPayload {
   toDate: string;
   currencyCode: CurrencyCode;
   rows: PeriodPartyRow[];
-  transactions: Array<LedgerTransaction & { partyName: string }>;
+  transactions: StatementTransaction[];
   totalOpeningBalance: number;
   totalCredit: number;
   totalDebit: number;
@@ -52,6 +53,95 @@ function addPageFooters(doc: jsPDF, businessName: string): void {
     doc.text(`${businessName} • Generated offline on device`, 14, pageHeight - 9);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 14, pageHeight - 9, { align: 'right' });
   }
+}
+
+function renderTransactionHistoryTable(
+  doc: jsPDF,
+  heading: string,
+  transactions: StatementTransaction[],
+  currencyCode: CurrencyCode
+): void {
+  const money = (v: number, signed = false) => formatMoney(v, currencyCode, { signed, pdfSafe: true });
+  const lastY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 60;
+  let txStartY = lastY + 10;
+
+  if (txStartY > doc.internal.pageSize.getHeight() - 40) {
+    doc.addPage();
+    txStartY = 18;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(...TEXT_DARK);
+  doc.text(heading, 14, txStartY);
+
+  if (transactions.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(...TEXT_MUTED);
+    doc.text('No transactions recorded for this period.', 14, txStartY + 6);
+    return;
+  }
+
+  const txBody = transactions.map((tx) => [
+    formatDisplayDate(tx.date),
+    tx.partyName,
+    tx.note || '-',
+    tx.type === 'CREDIT' ? money(tx.amount) : '-',
+    tx.type === 'DEBIT' ? money(tx.amount) : '-',
+    money(tx.runningBalance, true),
+  ]);
+
+  autoTable(doc, {
+    startY: txStartY + 4,
+    head: [['Date', 'Party', 'Note', 'Credit', 'Debit', 'Balance']],
+    body: txBody,
+    theme: 'striped',
+    margin: { left: 14, right: 14, bottom: 18 },
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: 2.2,
+      textColor: TEXT_DARK,
+      lineColor: [222, 229, 224],
+      lineWidth: 0.15,
+    },
+    headStyles: {
+      fillColor: BRAND_GREEN,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+    },
+    columnStyles: {
+      0: { cellWidth: 22 },
+      1: { cellWidth: 30 },
+      2: { cellWidth: 'auto' },
+      3: { halign: 'right', cellWidth: 25 },
+      4: { halign: 'right', cellWidth: 25 },
+      5: { halign: 'right', cellWidth: 26 },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'head' && data.column.index >= 3) {
+        data.cell.styles.halign = 'right';
+      }
+      if (data.section === 'body') {
+        if (data.column.index === 3 && data.cell.raw !== '-') {
+          data.cell.styles.textColor = CREDIT_GREEN;
+          data.cell.styles.fontStyle = 'bold';
+        }
+        if (data.column.index === 4 && data.cell.raw !== '-') {
+          data.cell.styles.textColor = DEBIT_RED;
+          data.cell.styles.fontStyle = 'bold';
+        }
+        if (data.column.index === 5) {
+          const bal = transactions[data.row.index]?.runningBalance ?? 0;
+          data.cell.styles.fontStyle = 'bold';
+          if (bal > 0) data.cell.styles.textColor = CREDIT_GREEN;
+          else if (bal < 0) data.cell.styles.textColor = DEBIT_RED;
+          else data.cell.styles.textColor = TEXT_DARK;
+        }
+      }
+    },
+  });
 }
 
 export function createDailyReportPdf(payload: DailyPdfPayload): jsPDF {
@@ -173,6 +263,13 @@ export function createDailyReportPdf(payload: DailyPdfPayload): jsPDF {
     },
   });
 
+  renderTransactionHistoryTable(
+    doc,
+    'Transactions',
+    payload.transactions,
+    payload.currencyCode
+  );
+
   addPageFooters(doc, payload.businessName);
   return doc;
 }
@@ -275,66 +372,12 @@ export function createPeriodReportPdf(payload: PeriodPdfPayload): jsPDF {
   });
 
   if (payload.transactions.length > 0) {
-    const lastY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 60;
-    let txStartY = lastY + 10;
-    if (txStartY > doc.internal.pageSize.getHeight() - 40) {
-      doc.addPage();
-      txStartY = 18;
-    }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(...TEXT_DARK);
-    doc.text('Date-wise Transaction History', 14, txStartY);
-
-    const txBody = payload.transactions.map((tx) => [
-      formatDisplayDate(tx.date),
-      tx.partyName,
-      tx.note || '-',
-      tx.type === 'CREDIT' ? money(tx.amount) : '-',
-      tx.type === 'DEBIT' ? money(tx.amount) : '-',
-    ]);
-
-    autoTable(doc, {
-      startY: txStartY + 4,
-      head: [['Date', 'Party', 'Note', 'Credit', 'Debit']],
-      body: txBody,
-      theme: 'striped',
-      margin: { left: 14, right: 14, bottom: 18 },
-      styles: {
-        font: 'helvetica',
-        fontSize: 8.5,
-        cellPadding: 2.3,
-        textColor: TEXT_DARK,
-      },
-      headStyles: {
-        fillColor: BRAND_GREEN,
-        textColor: [255, 255, 255],
-        fontStyle: 'bold',
-      },
-      columnStyles: {
-        0: { cellWidth: 26 },
-        1: { cellWidth: 34 },
-        2: { cellWidth: 'auto' },
-        3: { halign: 'right', cellWidth: 28 },
-        4: { halign: 'right', cellWidth: 28 },
-      },
-      didParseCell: (data) => {
-        if (data.section === 'head' && data.column.index >= 3) {
-          data.cell.styles.halign = 'right';
-        }
-        if (data.section === 'body') {
-          if (data.column.index === 3 && data.cell.raw !== '-') {
-            data.cell.styles.textColor = CREDIT_GREEN;
-            data.cell.styles.fontStyle = 'bold';
-          }
-          if (data.column.index === 4 && data.cell.raw !== '-') {
-            data.cell.styles.textColor = DEBIT_RED;
-            data.cell.styles.fontStyle = 'bold';
-          }
-        }
-      },
-    });
+    renderTransactionHistoryTable(
+      doc,
+      'Date-wise Transaction History',
+      payload.transactions,
+      payload.currencyCode
+    );
   }
 
   addPageFooters(doc, payload.businessName);
